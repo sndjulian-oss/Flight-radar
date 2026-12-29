@@ -40,6 +40,8 @@ header p{margin:4px 0 0;font-weight:500}
 .stat .big{font-size:44px;color:var(--sign)}
 .stat span{color:var(--dim);font-size:14px}
 .note{grid-column:1/-1;color:var(--dim);font-size:14px;margin:0}
+.diagbox summary{cursor:pointer;min-height:44px;display:flex;align-items:center;color:var(--ink)}
+.diagbox ul{margin:0;padding-left:20px;overflow-wrap:anywhere}
 </style>
 <section class="wrap top">
   <svg id="radar" role="img" aria-label="Map of aircraft around Sibiu"></svg>
@@ -48,7 +50,8 @@ header p{margin:4px 0 0;font-weight:500}
     <div class="stat"><div class="big" id="sNear">–</div><span>nearest, km</span></div>
     <div class="stat"><div class="big" id="sHigh">–</div><span>highest, metres</span></div>
     <div class="stat"><div class="big" id="sFast">–</div><span>fastest, km/h</span></div>
-    <p class="note">Refreshes every 15 seconds. Positions come from community ADS-B networks: airplanes.live, adsb.fi, OpenSky and adsb.lol. Routes come from adsbdb and hexdb, looked up from the callsign, and can be wrong for charter, private or military flights. Photos come from Planespotters.net and show the same airframe where one exists.</p>
+    <p class="note">Refreshes every 15 seconds. Positions come from community ADS-B networks: airplanes.live, adsb.fi, OpenSky and adsb.lol, some reached through public relays. Routes come from adsbdb and hexdb, looked up from the callsign, and can be wrong for charter, private or military flights. Photos come from Planespotters.net and show the same airframe where one exists.</p>
+    <details class="note diagbox"><summary>Data source check (last update <span id="diagTime">–</span>)</summary><ul id="diag"></ul></details>
   </div>
 </section>
 
@@ -87,16 +90,25 @@ const C={lat:45.7983,lon:24.1256,km:100};
 const NM=1.852, REFRESH=15000;
 // Static version for GitHub Pages: the browser calls the flight services itself.
 // Services that refuse browser requests are reached through a public relay.
-const RELAY=u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u);
-const P=`${C.lat}/${C.lon}`;
-const SOURCES=[
-  {name:'airplanes.live',url:`https://api.airplanes.live/v2/point/${P}/55`},
-  {name:'adsb.fi',url:`https://opendata.adsb.fi/api/v2/lat/${C.lat}/lon/${C.lon}/dist/55`},
-  {name:'OpenSky',url:'https://opensky-network.org/api/states/all?lamin=44.9&lomin=22.8&lamax=46.7&lomax=25.45',opensky:true},
-  {name:'adsb.lol via relay',url:RELAY(`https://api.adsb.lol/v2/point/${P}/55`)},
-  {name:'airplanes.live via relay',url:RELAY(`https://api.airplanes.live/v2/point/${P}/55`)}
+// Two public relays. Each request gets a fresh timestamp so a relay can't hand back an old cached copy.
+const RELAYS=[
+  u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u),
+  u=>'https://api.codetabs.com/v1/proxy?quest='+encodeURIComponent(u)
 ];
-let lastGood=0;
+const RELAY=RELAYS[0];
+const bust=u=>u+(u.includes('?')?'&':'?')+'_='+Date.now();
+const P=`${C.lat}/${C.lon}`;
+const LOL=`https://api.adsb.lol/v2/point/${P}/55`, LIVE=`https://api.airplanes.live/v2/point/${P}/55`;
+const SOURCES=[
+  {name:'airplanes.live',url:()=>LIVE},
+  {name:'adsb.fi',url:()=>`https://opendata.adsb.fi/api/v2/lat/${C.lat}/lon/${C.lon}/dist/55`},
+  {name:'OpenSky',url:()=>'https://opensky-network.org/api/states/all?lamin=44.9&lomin=22.8&lamax=46.7&lomax=25.45',opensky:true},
+  {name:'adsb.lol via relay 1',url:()=>RELAYS[0](bust(LOL))},
+  {name:'adsb.lol via relay 2',url:()=>RELAYS[1](bust(LOL))},
+  {name:'airplanes.live via relay 1',url:()=>RELAYS[0](bust(LIVE))},
+  {name:'airplanes.live via relay 2',url:()=>RELAYS[1](bust(LIVE))}
+];
+let lastGood=0, diag=[];
 const routes=new Map(), photos=new Map();
 let planes=[], srcName='', errors=[];
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -126,16 +138,29 @@ const fromOpenSky=j=>(j.states||[]).map(s=>({hex:s[0],flight:s[1],lon:s[5],lat:s
   alt_baro:s[8]?'ground':(s[7]!=null?s[7]/0.3048:(s[13]!=null?s[13]/0.3048:undefined)),
   gs:s[9]!=null?s[9]*1.943844:undefined,track:s[10]}));
 
+const inRange=list=>list.filter(a=>a.lat!=null&&a.lon!=null&&distKm(a.lat,a.lon)<=C.km).length;
+
+// Ask each source in turn. A reply with no aircraft list counts as a failure, and an empty
+// sky is only believed once every source agrees, so one broken relay can't hide real planes.
 async function getTraffic(){
-  errors=[];
+  errors=[]; diag=[];
+  let empty=null;
   const order=[...SOURCES.slice(lastGood),...SOURCES.slice(0,lastGood)];
   for(const s of order){
     try{
-      const j=await getJSON(s.url);
-      srcName=s.name; lastGood=SOURCES.indexOf(s);
-      return s.opensky?fromOpenSky(j):(j.ac||j.aircraft||[]);
-    }catch(e){ errors.push(`${s.name}: ${e.message}`); }
+      const j=await getJSON(s.url());
+      const ac=s.opensky?(Array.isArray(j.states)||j.states===null?fromOpenSky(j):null):(j.ac||j.aircraft);
+      if(!Array.isArray(ac)){
+        const hint=j&&(j.msg||j.message||j.error);
+        throw new Error('reply had no aircraft list'+(hint?` (${String(hint).slice(0,80)})`:''));
+      }
+      const n=inRange(ac);
+      diag.push(`${s.name}: ${ac.length} aircraft received, ${n} within 100 km`);
+      if(n>0){ srcName=s.name; lastGood=SOURCES.indexOf(s); return ac; }
+      if(!empty) empty={s,ac};
+    }catch(e){ const m=`${s.name}: ${e.message}`; errors.push(m); diag.push(m); }
   }
+  if(empty){ srcName=empty.s.name; return empty.ac; }
   throw new Error('No data source reachable');
 }
 
@@ -237,8 +262,8 @@ function drawRadar(){
   let g=`<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#2f4250"/>
     <circle cx="${cx}" cy="${cy}" r="${R/2}" fill="none" stroke="#24333e" stroke-dasharray="4 6"/>
     <line x1="${cx-R}" y1="${cy}" x2="${cx+R}" y2="${cy}" stroke="#1f2c35"/><line x1="${cx}" y1="${cy-R}" x2="${cx}" y2="${cy+R}" stroke="#1f2c35"/>
-    <text x="${cx+R/2+4}" y="${cy-6}" fill="#7d8d98" font-size="12">50 km</text>
-    <text x="${cx+R-44}" y="${cy-6}" fill="#7d8d98" font-size="12">100 km</text>
+    <text x="${cx+5}" y="${cy+R/2-5}" fill="#7d8d98" font-size="12">50 km</text>
+    <text x="${cx+5}" y="${cy+R-5}" fill="#7d8d98" font-size="12">100 km</text>
     <text x="${cx}" y="${cy-R-10}" fill="#7d8d98" font-size="12" text-anchor="middle">N</text>
     <circle cx="${cx}" cy="${cy}" r="5" fill="#ffcc00"/><text x="${cx+9}" y="${cy+16}" fill="#ffcc00" font-size="13" font-weight="600">Sibiu</text>`;
   for(const p of planes){
@@ -260,6 +285,11 @@ $('radar').addEventListener('click',e=>{
 });
 const ro=new ResizeObserver(drawRadar); ro.observe($('radar'));
 
+function showDiag(){
+  $('diag').innerHTML=diag.map(d=>`<li>${esc(d)}</li>`).join('')||'<li>No requests yet</li>';
+  $('diagTime').textContent=new Date().toLocaleTimeString();
+}
+
 async function tick(){
   try{
     const ac=await getTraffic();
@@ -273,10 +303,12 @@ async function tick(){
     }).filter(p=>p.km<=C.km).sort((a,b)=>a.km-b.km);
     render();
     $('status').textContent=`Updated ${new Date().toLocaleTimeString()} · ${srcName}`;
+    showDiag();
     await getRoutes(planes); render();
     planes.forEach(getPhoto);
   }catch(e){
     $('status').textContent='Live data unavailable, retrying…';
+    showDiag();
     if(!planes.length){
       const local=!/^https?:$/.test(location.protocol);
       $('list').innerHTML=`<div class="empty">Could not reach the flight data services. The page retries automatically.
