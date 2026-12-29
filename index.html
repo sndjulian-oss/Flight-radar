@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Flights over Sibiu</title>
+<meta name="claude:search" content="Live flight tracker for the sky within 100 km of Sibiu, Romania. Shows a radar-style map and a list of aircraft ordered from nearest to farthest, with flight number, speed, altitude, origin and destination, and a photo of each plane. Styled like an airport departures board.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#111315;--panel:#1b1e21;--line:#2c3136;--ink:#f2f2ee;--dim:#9aa1a6;--sign:#ffcc00;--sky:#58b7ff}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Barlow Condensed",Barlow,sans-serif;font-weight:700;line-height:1.05;margin:0}
+a{color:var(--sky)}
+.wrap{max-width:1240px;margin:0 auto;padding:0 16px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+header{background:var(--sign);color:#111}
+header .wrap{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:8px 24px;padding-block:20px}
+header h1{font-size:clamp(32px,6vw,52px)}
+header p{margin:4px 0 0;font-weight:500}
+#status{font-weight:600;font-size:15px}
+</style>
+<header><div class="wrap">
+  <div><h1>Flights over Sibiu</h1><p>Live aircraft within 100 km of the city, nearest first</p></div>
+  <div id="status">Connecting…</div>
+</div></header>
+
+<style>
+.top{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:24px;padding-block:24px}
+@media(max-width:820px){.top{grid-template-columns:minmax(0,1fr)}}
+#radar{width:100%;aspect-ratio:1;max-height:560px;display:block;background:radial-gradient(circle,#18242e 0,#0f1418 70%);border:1px solid var(--line);border-radius:8px}
+.stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-content:start}
+.stat{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:16px}
+.stat .big{font-size:44px;color:var(--sign)}
+.stat span{color:var(--dim);font-size:14px}
+.note{grid-column:1/-1;color:var(--dim);font-size:14px;margin:0}
+</style>
+<section class="wrap top">
+  <svg id="radar" role="img" aria-label="Map of aircraft around Sibiu"></svg>
+  <div class="stats">
+    <div class="stat"><div class="big" id="sCount">–</div><span>aircraft in range</span></div>
+    <div class="stat"><div class="big" id="sNear">–</div><span>nearest, km</span></div>
+    <div class="stat"><div class="big" id="sHigh">–</div><span>highest, metres</span></div>
+    <div class="stat"><div class="big" id="sFast">–</div><span>fastest, km/h</span></div>
+    <p class="note">Refreshes every 15 seconds (every 60 on OpenSky). Positions come from community ADS-B receivers: adsb.lol, with adsb.fi, airplanes.live and OpenSky as backups. Routes are looked up from the callsign and can be wrong for charter, private or military flights. Photos come from Planespotters.net and show the same airframe where one exists.</p>
+  </div>
+</section>
+
+<style>
+#list{display:grid;gap:12px;padding-bottom:40px}
+.fl{display:grid;grid-template-columns:200px minmax(0,1fr) auto;gap:16px;align-items:center;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;scroll-margin-top:16px}
+.fl.hi{outline:2px solid var(--sign)}
+.ph{width:200px;aspect-ratio:3/2;background:#0c0e10;border-radius:4px;overflow:hidden;display:grid;place-items:center;color:var(--dim);font-size:13px;text-align:center;position:relative}
+.ph img{width:100%;height:100%;object-fit:cover;display:block}
+.ph small{position:absolute;inset:auto 0 0 0;background:#000a;font-size:11px;padding:2px 6px;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ph small a{color:#ddd}
+.id{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 12px}
+.id .big{font-size:34px;color:var(--sign)}
+.id span{color:var(--dim);font-size:14px}
+.route{margin-top:6px;display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:10px;align-items:center}
+.ap b{display:block;font-size:17px}
+.ap span{color:var(--dim);font-size:14px}
+.ap.r{text-align:end}
+.arrow{color:var(--sign);font-size:22px}
+.warn{color:#ffb070;font-size:13px;margin-top:4px}
+.nums{display:grid;grid-template-columns:repeat(3,auto);gap:4px 20px;text-align:end}
+.nums div span{display:block;color:var(--dim);font-size:13px}
+.nums .big{font-size:26px}
+.rank{font-family:"Barlow Condensed",sans-serif;font-weight:700;background:var(--sign);color:#111;border-radius:4px;padding:0 8px;font-size:18px}
+@media(max-width:760px){.fl{grid-template-columns:minmax(0,1fr)}.ph{width:100%}.nums{text-align:start;grid-template-columns:repeat(3,minmax(0,1fr))}}
+.empty{background:var(--panel);border:1px dashed var(--line);border-radius:8px;padding:32px;text-align:center;color:var(--dim)}
+</style>
+<section class="wrap">
+  <h2 style="font-size:32px;margin:8px 0 16px">Aircraft, nearest to farthest</h2>
+  <div id="list"><div class="empty">Loading live traffic…</div></div>
+</section>
+
+<script>
+{
+const C={lat:45.7983,lon:24.1256,km:100};
+const NM=1.852, REFRESH=15000;
+const SOURCES=[
+  {name:'adsb.lol',url:`https://api.adsb.lol/v2/point/${C.lat}/${C.lon}/55`},
+  {name:'adsb.fi',url:`https://opendata.adsb.fi/api/v2/lat/${C.lat}/lon/${C.lon}/dist/55`},
+  {name:'airplanes.live',url:`https://api.airplanes.live/v2/point/${C.lat}/${C.lon}/55`},
+  {name:'OpenSky',url:`https://opensky-network.org/api/states/all?lamin=44.9&lomin=22.8&lamax=46.7&lomax=25.45`,opensky:true}
+];
+let lastGood=0; // remember which source worked
+const routes=new Map(), photos=new Map();
+let planes=[], srcName='', errors=[];
+// OpenSky state vector -> same shape as the ADS-B Exchange style APIs
+const fromOpenSky=j=>(j.states||[]).map(s=>({hex:s[0],flight:s[1],lon:s[5],lat:s[6],
+  alt_baro:s[8]?'ground':(s[7]!=null?s[7]/0.3048:(s[13]!=null?s[13]/0.3048:undefined)),
+  gs:s[9]!=null?s[9]*1.943844:undefined,track:s[10]}));
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let regionNames; try{regionNames=new Intl.DisplayNames(['en'],{type:'region'})}catch(e){}
+const country=iso=>{if(!iso)return '';try{return regionNames?regionNames.of(iso.toUpperCase()):iso}catch(e){return iso}};
+const $=id=>document.getElementById(id);
+
+function distKm(lat,lon){
+  const R=6371,r=Math.PI/180,dLat=(lat-C.lat)*r,dLon=(lon-C.lon)*r;
+  const a=Math.sin(dLat/2)**2+Math.cos(C.lat*r)*Math.cos(lat*r)*Math.sin(dLon/2)**2;
+  return 2*R*Math.asin(Math.sqrt(a));
+}
+
+async function getTraffic(){
+  errors=[];
+  const order=[...SOURCES.slice(lastGood),...SOURCES.slice(0,lastGood)];
+  for(const s of order){
+    try{
+      const ctl=new AbortController(), to=setTimeout(()=>ctl.abort(),10000);
+      const r=await fetch(s.url,{cache:'no-store',signal:ctl.signal});
+      clearTimeout(to);
+      if(!r.ok) throw new Error('HTTP '+r.status);
+      const j=await r.json();
+      srcName=s.name; lastGood=SOURCES.indexOf(s);
+      return s.opensky?fromOpenSky(j):(j.ac||j.aircraft||[]);
+    }catch(e){errors.push(`${s.name}: ${e.name==='AbortError'?'timed out':e.message}`)}
+  }
+  throw new Error('No data source reachable');
+}
+
+async function getRoutes(list){
+  const need=list.filter(p=>p.cs && !routes.has(p.cs));
+  if(!need.length) return;
+  try{
+    const r=await fetch('https://api.adsb.lol/api/0/routeset',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({planes:need.map(p=>({callsign:p.cs,lat:p.lat,lng:p.lon}))})
+    });
+    if(!r.ok) throw 0;
+    const j=await r.json();
+    for(const x of j) routes.set((x.callsign||'').trim(),x);
+  }catch(e){}
+  for(const p of need) if(!routes.has(p.cs)) routes.set(p.cs,null);
+}
+
+async function getPhoto(p){
+  if(photos.has(p.hex)) return;
+  photos.set(p.hex,'loading');
+  let ph=null;
+  try{
+    let r=await fetch(`https://api.planespotters.net/pub/photos/hex/${p.hex}`);
+    let j=r.ok?await r.json():{};
+    if((!j.photos||!j.photos.length) && p.reg){
+      r=await fetch(`https://api.planespotters.net/pub/photos/reg/${encodeURIComponent(p.reg)}`);
+      j=r.ok?await r.json():{};
+    }
+    const f=j.photos&&j.photos[0];
+    if(f) ph={src:(f.thumbnail_large||f.thumbnail).src,link:f.link,by:f.photographer};
+  }catch(e){}
+  photos.set(p.hex,ph);
+  const el=document.querySelector(`[data-ph="${p.hex}"]`);
+  if(el) el.innerHTML=photoHTML(p);
+}
+
+function photoHTML(p){
+  const ph=photos.get(p.hex);
+  if(ph==='loading'||ph===undefined) return 'Loading photo…';
+  if(!ph) return `No photo found<br>${esc(p.type||'')}`;
+  return `<img src="${esc(ph.src)}" alt="Photo of ${esc(p.reg||p.hex)}" loading="lazy"><small>© ${esc(ph.by)} · <a href="${esc(ph.link)}" target="_blank" rel="noopener">Planespotters</a></small>`;
+}
+
+function airportHTML(a,right){
+  if(!a) return `<div class="ap${right?' r':''}"><b>Unknown</b><span>–</span></div>`;
+  const city=a.location||a.name||'';
+  return `<div class="ap${right?' r':''}"><b>${esc(city)}, ${esc(country(a.countryiso2))}</b><span>${esc(a.iata||a.icao||'')} · ${esc(a.name||'')}</span></div>`;
+}
+
+function routeHTML(p){
+  const r=routes.get(p.cs);
+  if(r===undefined) return `<div class="warn" style="color:var(--dim)">Looking up route…</div>`;
+  const ap=r&&r._airports;
+  if(!ap||ap.length<2) return `<div class="warn">Route not known for this callsign</div>`;
+  const from=ap[0],to=ap[ap.length-1];
+  const via=ap.length>2?`<div class="warn" style="color:var(--dim)">via ${ap.slice(1,-1).map(a=>esc(a.location||a.iata)).join(', ')}</div>`:'';
+  const bad=r.plausible===false||r.plausible===0?`<div class="warn">Route may be out of date for this flight</div>`:'';
+  return `<div class="route">${airportHTML(from)}<div class="arrow">→</div>${airportHTML(to,true)}</div>${via}${bad}`;
+}
+
+function render(){
+  const L=$('list');
+  if(!planes.length){L.innerHTML=`<div class="empty">No aircraft within 100 km of Sibiu right now.</div>`;}
+  else L.innerHTML=planes.map((p,i)=>`
+    <article class="fl" id="f-${esc(p.hex)}">
+      <div class="ph" data-ph="${esc(p.hex)}">${photoHTML(p)}</div>
+      <div>
+        <div class="id"><span class="rank">${i+1}</span><span class="big">${esc(p.cs||p.reg||p.hex.toUpperCase())}</span>
+          <span>${esc([p.reg,p.typeName||p.type].filter(Boolean).join(' · '))}</span></div>
+        ${routeHTML(p)}
+      </div>
+      <div class="nums">
+        <div><span>Distance</span><b class="big">${p.km.toFixed(0)}</b> km</div>
+        <div><span>Speed</span><b class="big">${p.kmh!=null?Math.round(p.kmh):'–'}</b> km/h<span>${p.kt!=null?Math.round(p.kt)+' kt':''}</span></div>
+        <div><span>Altitude</span><b class="big">${p.ground?'GND':p.m!=null?Math.round(p.m).toLocaleString('en'):'–'}</b>${p.ground?'':' m'}<span>${p.ft!=null&&!p.ground?p.ft.toLocaleString('en')+' ft':''}</span></div>
+      </div>
+    </article>`).join('');
+  $('sCount').textContent=planes.length;
+  $('sNear').textContent=planes.length?planes[0].km.toFixed(0):'–';
+  const alts=planes.filter(p=>p.m!=null).map(p=>p.m), sp=planes.filter(p=>p.kmh!=null).map(p=>p.kmh);
+  $('sHigh').textContent=alts.length?Math.round(Math.max(...alts)).toLocaleString('en'):'–';
+  $('sFast').textContent=sp.length?Math.round(Math.max(...sp)):'–';
+  drawRadar();
+}
+
+function drawRadar(){
+  const svg=$('radar'), W=svg.clientWidth||500, H=svg.clientHeight||W, s=Math.min(W,H);
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const cx=W/2, cy=H/2, R=s/2-28, k=R/C.km, cosl=Math.cos(C.lat*Math.PI/180);
+  let g=`<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="#2f4250"/>
+    <circle cx="${cx}" cy="${cy}" r="${R/2}" fill="none" stroke="#24333e" stroke-dasharray="4 6"/>
+    <line x1="${cx-R}" y1="${cy}" x2="${cx+R}" y2="${cy}" stroke="#1f2c35"/><line x1="${cx}" y1="${cy-R}" x2="${cx}" y2="${cy+R}" stroke="#1f2c35"/>
+    <text x="${cx+R/2+4}" y="${cy-6}" fill="#7d8d98" font-size="12">50 km</text>
+    <text x="${cx+R-44}" y="${cy-6}" fill="#7d8d98" font-size="12">100 km</text>
+    <text x="${cx}" y="${cy-R-10}" fill="#7d8d98" font-size="12" text-anchor="middle">N</text>
+    <circle cx="${cx}" cy="${cy}" r="5" fill="#ffcc00"/><text x="${cx+9}" y="${cy+16}" fill="#ffcc00" font-size="13" font-weight="600">Sibiu</text>`;
+  for(const p of planes){
+    const x=cx+(p.lon-C.lon)*111.32*cosl*k, y=cy-(p.lat-C.lat)*110.57*k;
+    const t=p.track??0;
+    g+=`<a href="#f-${esc(p.hex)}" data-hex="${esc(p.hex)}"><g transform="translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${t})">
+      <path d="M0-10 L2-3 L10 2 L10 4 L2 2 L1.5 7 L4 9 L4 10 L0 9 L-4 10 L-4 9 L-1.5 7 L-2 2 L-10 4 L-10 2 L-2-3Z" fill="${p.ground?'#9aa1a6':'#58b7ff'}" stroke="#0f1418" stroke-width=".8"/></g>
+      <text x="${(x+12).toFixed(1)}" y="${(y+4).toFixed(1)}" fill="#e6e6e0" font-size="12">${esc(p.cs||p.reg||p.hex)}</text></a>`;
+  }
+  svg.innerHTML=g;
+}
+
+$('radar').addEventListener('click',e=>{
+  const a=e.target.closest('a[data-hex]'); if(!a) return;
+  e.preventDefault();
+  const el=$('f-'+a.dataset.hex); if(!el) return;
+  document.querySelectorAll('.fl.hi').forEach(x=>x.classList.remove('hi'));
+  el.classList.add('hi'); el.scrollIntoView({behavior:'smooth',block:'center'});
+});
+const ro=new ResizeObserver(drawRadar); ro.observe($('radar'));
+
+async function tick(){
+  try{
+    const ac=await getTraffic();
+    planes=ac.filter(a=>a.lat!=null&&a.lon!=null).map(a=>{
+      const ground=a.alt_baro==='ground';
+      const ft=ground?0:(typeof a.alt_baro==='number'?a.alt_baro:(typeof a.alt_geom==='number'?a.alt_geom:null));
+      return {hex:a.hex,cs:(a.flight||'').trim(),reg:a.r,type:a.t,typeName:a.desc,
+        lat:a.lat,lon:a.lon,track:a.track??a.true_heading,ground,
+        kt:a.gs??null,kmh:a.gs!=null?a.gs*NM:null,ft,m:ft!=null?ft*0.3048:null,
+        km:distKm(a.lat,a.lon)};
+    }).filter(p=>p.km<=C.km).sort((a,b)=>a.km-b.km);
+    render();
+    $('status').textContent=`Updated ${new Date().toLocaleTimeString()} · ${srcName}`;
+    await getRoutes(planes); render();
+    planes.forEach(getPhoto);
+  }catch(e){
+    $('status').textContent='Live data unavailable, retrying…';
+    if(!planes.length){
+      const local=!/^https?:$/.test(location.protocol);
+      $('list').innerHTML=`<div class="empty">Could not reach the flight data services. The page retries automatically.
+        ${local?`<p>This page is open as a local file (${esc(location.protocol)}), and some phone browsers block live data for local files. Try opening it in Firefox, or from a web address.</p>`:''}
+        <p style="font-size:13px;text-align:left">Details: ${errors.map(esc).join('<br>')}</p></div>`;
+    }
+  }
+  // OpenSky's free tier allows few requests per day, so poll it more slowly
+  setTimeout(tick, srcName==='OpenSky'?60000:REFRESH);
+}
+tick();
+}
+</script>
+</body>
+</html>
