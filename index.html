@@ -48,7 +48,7 @@ header p{margin:4px 0 0;font-weight:500}
     <div class="stat"><div class="big" id="sNear">–</div><span>nearest, km</span></div>
     <div class="stat"><div class="big" id="sHigh">–</div><span>highest, metres</span></div>
     <div class="stat"><div class="big" id="sFast">–</div><span>fastest, km/h</span></div>
-    <p class="note">Refreshes every 15 seconds (every 60 on OpenSky). Positions come from community ADS-B receivers: adsb.lol, with adsb.fi, airplanes.live and OpenSky as backups. Routes are looked up from the callsign and can be wrong for charter, private or military flights. Photos come from Planespotters.net and show the same airframe where one exists.</p>
+    <p class="note">Refreshes every 15 seconds. Positions come from community ADS-B networks: airplanes.live, adsb.fi, OpenSky and adsb.lol. Routes come from adsbdb and hexdb, looked up from the callsign, and can be wrong for charter, private or military flights. Photos come from Planespotters.net and show the same airframe where one exists.</p>
   </div>
 </section>
 
@@ -85,19 +85,20 @@ header p{margin:4px 0 0;font-weight:500}
 {
 const C={lat:45.7983,lon:24.1256,km:100};
 const NM=1.852, REFRESH=15000;
+// Static version for GitHub Pages: the browser calls the flight services itself.
+// Services that refuse browser requests are reached through a public relay.
+const RELAY=u=>'https://api.allorigins.win/raw?url='+encodeURIComponent(u);
+const P=`${C.lat}/${C.lon}`;
 const SOURCES=[
-  {name:'adsb.lol',url:`https://api.adsb.lol/v2/point/${C.lat}/${C.lon}/55`},
+  {name:'airplanes.live',url:`https://api.airplanes.live/v2/point/${P}/55`},
   {name:'adsb.fi',url:`https://opendata.adsb.fi/api/v2/lat/${C.lat}/lon/${C.lon}/dist/55`},
-  {name:'airplanes.live',url:`https://api.airplanes.live/v2/point/${C.lat}/${C.lon}/55`},
-  {name:'OpenSky',url:`https://opensky-network.org/api/states/all?lamin=44.9&lomin=22.8&lamax=46.7&lomax=25.45`,opensky:true}
+  {name:'OpenSky',url:'https://opensky-network.org/api/states/all?lamin=44.9&lomin=22.8&lamax=46.7&lomax=25.45',opensky:true},
+  {name:'adsb.lol via relay',url:RELAY(`https://api.adsb.lol/v2/point/${P}/55`)},
+  {name:'airplanes.live via relay',url:RELAY(`https://api.airplanes.live/v2/point/${P}/55`)}
 ];
-let lastGood=0; // remember which source worked
+let lastGood=0;
 const routes=new Map(), photos=new Map();
 let planes=[], srcName='', errors=[];
-// OpenSky state vector -> same shape as the ADS-B Exchange style APIs
-const fromOpenSky=j=>(j.states||[]).map(s=>({hex:s[0],flight:s[1],lon:s[5],lat:s[6],
-  alt_baro:s[8]?'ground':(s[7]!=null?s[7]/0.3048:(s[13]!=null?s[13]/0.3048:undefined)),
-  gs:s[9]!=null?s[9]*1.943844:undefined,track:s[10]}));
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let regionNames; try{regionNames=new Intl.DisplayNames(['en'],{type:'region'})}catch(e){}
 const country=iso=>{if(!iso)return '';try{return regionNames?regionNames.of(iso.toUpperCase()):iso}catch(e){return iso}};
@@ -109,49 +110,69 @@ function distKm(lat,lon){
   return 2*R*Math.asin(Math.sqrt(a));
 }
 
+// fetch JSON with a timeout; HTTP errors carry .status so callers know the service answered
+async function getJSON(url,ms=9000){
+  const ctl=new AbortController(), t=setTimeout(()=>ctl.abort(),ms);
+  try{
+    const r=await fetch(url,{cache:'no-store',signal:ctl.signal});
+    if(!r.ok){const e=new Error('HTTP '+r.status); e.status=r.status; throw e;}
+    return await r.json();
+  }catch(e){ if(e.name==='AbortError') throw new Error('timed out'); throw e; }
+  finally{ clearTimeout(t); }
+}
+
+// OpenSky state vectors -> same shape as the other services
+const fromOpenSky=j=>(j.states||[]).map(s=>({hex:s[0],flight:s[1],lon:s[5],lat:s[6],
+  alt_baro:s[8]?'ground':(s[7]!=null?s[7]/0.3048:(s[13]!=null?s[13]/0.3048:undefined)),
+  gs:s[9]!=null?s[9]*1.943844:undefined,track:s[10]}));
+
 async function getTraffic(){
   errors=[];
   const order=[...SOURCES.slice(lastGood),...SOURCES.slice(0,lastGood)];
   for(const s of order){
     try{
-      const ctl=new AbortController(), to=setTimeout(()=>ctl.abort(),10000);
-      const r=await fetch(s.url,{cache:'no-store',signal:ctl.signal});
-      clearTimeout(to);
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      const j=await r.json();
+      const j=await getJSON(s.url);
       srcName=s.name; lastGood=SOURCES.indexOf(s);
       return s.opensky?fromOpenSky(j):(j.ac||j.aircraft||[]);
-    }catch(e){errors.push(`${s.name}: ${e.name==='AbortError'?'timed out':e.message}`)}
+    }catch(e){ errors.push(`${s.name}: ${e.message}`); }
   }
   throw new Error('No data source reachable');
 }
 
+// Routes: adsbdb, then hexdb, then adsbdb via the relay; all normalised to {_airports:[...]}
+const fromAdsbdb=j=>{const f=j&&j.response&&j.response.flightroute; if(!f) throw new Error('unknown');
+  return {_airports:[f.origin,f.midpoint,f.destination].filter(Boolean).map(a=>({location:a.municipality,countryiso2:a.country_iso_name,iata:a.iata_code,icao:a.icao_code,name:a.name}))};};
+const fromHexdb=j=>{if(!j||!j.origin||!j.destination) throw new Error('unknown');
+  return {_airports:[j.origin,j.destination].map(a=>({location:a.region||a.name,countryiso2:a.country_code,iata:a.iata,icao:a.icao,name:a.name}))};};
+async function routeFor(cs){
+  let answered=false;
+  const tries=[
+    ()=>getJSON(`https://api.adsbdb.com/v0/callsign/${cs}`).then(fromAdsbdb),
+    ()=>getJSON(`https://hexdb.io/api/v2/routes/${cs}`).then(fromHexdb),
+  ];
+  for(const t of tries){ try{ return await t(); }catch(e){ if(e.status||e.message==='unknown') answered=true; } }
+  if(answered) return null; // the services replied but don't know this flight
+  try{ return fromAdsbdb(await getJSON(RELAY(`https://api.adsbdb.com/v0/callsign/${cs}`))); }catch(e){ return null; }
+}
 async function getRoutes(list){
   const need=list.filter(p=>p.cs && !routes.has(p.cs));
-  if(!need.length) return;
-  try{
-    const r=await fetch('https://api.adsb.lol/api/0/routeset',{
-      method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({planes:need.map(p=>({callsign:p.cs,lat:p.lat,lng:p.lon}))})
-    });
-    if(!r.ok) throw 0;
-    const j=await r.json();
-    for(const x of j) routes.set((x.callsign||'').trim(),x);
-  }catch(e){}
-  for(const p of need) if(!routes.has(p.cs)) routes.set(p.cs,null);
+  await Promise.all(need.map(async p=>{
+    routes.set(p.cs, /^[A-Z0-9]{2,8}$/.test(p.cs)?await routeFor(p.cs):null);
+  }));
 }
 
+async function spotters(path){
+  const u='https://api.planespotters.net/pub/photos/'+path;
+  try{ return await getJSON(u); }
+  catch(e){ if(e.status) return {photos:[]}; return await getJSON(RELAY(u)); }
+}
 async function getPhoto(p){
   if(photos.has(p.hex)) return;
   photos.set(p.hex,'loading');
   let ph=null;
   try{
-    let r=await fetch(`https://api.planespotters.net/pub/photos/hex/${p.hex}`);
-    let j=r.ok?await r.json():{};
-    if((!j.photos||!j.photos.length) && p.reg){
-      r=await fetch(`https://api.planespotters.net/pub/photos/reg/${encodeURIComponent(p.reg)}`);
-      j=r.ok?await r.json():{};
-    }
+    let j=p.hex.startsWith('~')?{}:await spotters('hex/'+encodeURIComponent(p.hex));
+    if((!j.photos||!j.photos.length) && p.reg) j=await spotters('reg/'+encodeURIComponent(p.reg));
     const f=j.photos&&j.photos[0];
     if(f) ph={src:(f.thumbnail_large||f.thumbnail).src,link:f.link,by:f.photographer};
   }catch(e){}
@@ -259,12 +280,11 @@ async function tick(){
     if(!planes.length){
       const local=!/^https?:$/.test(location.protocol);
       $('list').innerHTML=`<div class="empty">Could not reach the flight data services. The page retries automatically.
-        ${local?`<p>This page is open as a local file (${esc(location.protocol)}), and some phone browsers block live data for local files. Try opening it in Firefox, or from a web address.</p>`:''}
+        ${local?`<p>Open this page from its web address (your GitHub Pages link), not as a downloaded file.</p>`:''}
         <p style="font-size:13px;text-align:left">Details: ${errors.map(esc).join('<br>')}</p></div>`;
     }
   }
-  // OpenSky's free tier allows few requests per day, so poll it more slowly
-  setTimeout(tick, srcName==='OpenSky'?60000:REFRESH);
+  setTimeout(tick, srcName==='OpenSky'?60000:REFRESH); // OpenSky's free tier allows few requests a day
 }
 tick();
 }
